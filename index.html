@@ -37,6 +37,12 @@ ul.songs{list-style:none;margin:0;padding:0}
 .songs .name{margin:0;font-weight:700;overflow-wrap:anywhere}
 .songs .meta{margin:0;color:var(--sub);font-size:.8125rem}
 .del{flex:none;padding:.375rem .75rem;border:1px solid var(--line);border-radius:.25rem;background:transparent;color:var(--sub)}
+.field{display:grid;gap:.25rem}
+.field label{font-size:.875rem}
+.pw{display:flex;gap:.5rem}
+.pw input{flex:1;min-width:0}
+.link{padding:.75rem;border:1px solid var(--line);border-radius:.25rem;background:transparent;color:var(--ink)}
+.note{margin:0 0 1rem;padding:.5rem .75rem;border:1px dashed var(--teal);border-radius:.25rem;font-size:.8125rem;color:var(--sub)}
 :focus-visible{outline:3px solid var(--teal);outline-offset:2px}
 </style>
 </head>
@@ -54,13 +60,22 @@ ul.songs{list-style:none;margin:0;padding:0}
     <h2 id="login-h">ログイン</h2>
     <form id="login-form">
       <label>メールアドレス<input name="email" type="email" required autocomplete="email"></label>
-      <label>パスワード<input name="password" type="password" required autocomplete="current-password"></label>
-      <button class="add" type="submit">ログイン</button>
+      <div class="field">
+        <label for="pw">パスワード</label>
+        <div class="pw">
+          <input id="pw" name="password" type="password" required autocomplete="current-password">
+          <button class="out" id="pw-toggle" type="button" aria-pressed="false">表示</button>
+        </div>
+      </div>
+      <button class="add" id="auth-submit" type="submit">ログイン</button>
+      <button class="link" id="auth-switch" type="button">新規登録はこちら</button>
+      <button class="link" id="guest-btn" type="button">ログインせずに使用</button>
     </form>
     <p class="status" id="login-status" role="status"></p>
   </section>
 
   <div id="app" hidden>
+    <p class="note" id="guest-note" hidden>ゲストモード：曲はこの端末のブラウザにだけ保存されます。ブラウザのデータを消すと失われます。</p>
     <section aria-labelledby="gacha-h">
       <h2 id="gacha-h" class="sr">ガチャ</h2>
       <div class="result" id="result" aria-live="polite"></div>
@@ -94,16 +109,31 @@ const supabase = createClient(
   'sb_publishable_Bh9cn2hxdL2KSdQk_TMLlA_kSpJm3Vh'
 );
 
+const GUEST_KEY = 'uta-gacha-guest';
+let guest = false;
+
+function readGuest() {
+  try { return JSON.parse(localStorage.getItem(GUEST_KEY) ?? '[]'); } catch { return []; }
+}
+function writeGuest(list) {
+  localStorage.setItem(GUEST_KEY, JSON.stringify(list));
+}
 async function fetchSongs() {
+  if (guest) return readGuest();
   const { data, error } = await supabase.from('songs').select('*').order('created_at', { ascending: false });
   if (error) throw error;
   return data;
 }
 async function addSong(song) {
+  if (guest) {
+    writeGuest([{ id: crypto.randomUUID(), created_at: new Date().toISOString(), ...song }, ...readGuest()]);
+    return;
+  }
   const { error } = await supabase.from('songs').insert(song);
   if (error) throw error;
 }
 async function delSong(id) {
+  if (guest) { writeGuest(readGuest().filter((s) => s.id !== id)); return; }
   const { error } = await supabase.from('songs').delete().eq('id', id);
   if (error) throw error;
 }
@@ -204,40 +234,93 @@ $('song-form').addEventListener('submit', async (e) => {
   }
 });
 
-// ---- ログイン / ログアウト ----
-function showApp() {
+// ---- ログイン / 新規登録 / ゲスト ----
+const GUEST_FLAG = 'uta-gacha-guest-mode';
+const loginStatus = $('login-status'), pw = $('pw');
+let authMode = 'login';
+
+function clearGuestFlag() { try { localStorage.removeItem(GUEST_FLAG); } catch {} }
+
+function setAuthMode(mode) {
+  authMode = mode;
+  const signup = mode === 'signup';
+  $('login-h').textContent = signup ? '新規登録' : 'ログイン';
+  $('auth-submit').textContent = signup ? '登録する' : 'ログイン';
+  $('auth-switch').textContent = signup ? 'ログインに戻る' : '新規登録はこちら';
+  pw.autocomplete = signup ? 'new-password' : 'current-password';
+  pw.minLength = signup ? 6 : 0;
+  loginStatus.textContent = '';
+}
+
+$('auth-switch').addEventListener('click', () => setAuthMode(authMode === 'login' ? 'signup' : 'login'));
+
+$('pw-toggle').addEventListener('click', (e) => {
+  const show = pw.type === 'password';
+  pw.type = show ? 'text' : 'password';
+  e.currentTarget.textContent = show ? '隠す' : '表示';
+  e.currentTarget.setAttribute('aria-pressed', String(show));
+});
+
+function enter(isGuest) {
+  guest = isGuest;
   $('login').hidden = true;
   $('app').hidden = false;
   $('logout').hidden = false;
+  $('logout').textContent = isGuest ? 'ログイン画面へ' : 'ログアウト';
+  $('guest-note').hidden = !isGuest;
   return load();
 }
 function showLogin() {
+  guest = false;
+  clearGuestFlag();
   $('app').hidden = true;
   $('logout').hidden = true;
   $('login').hidden = false;
   songs = []; lastId = null;
+  setAuthMode('login');
 }
 
 $('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const fd = new FormData(e.currentTarget);
-  const { error } = await supabase.auth.signInWithPassword({
-    email: String(fd.get('email') ?? '').trim(),
-    password: String(fd.get('password') ?? ''),
-  });
-  if (error) { $('login-status').textContent = 'ログインできませんでした。メールアドレスとパスワードを確認してください。'; return; }
-  $('login-status').textContent = '';
-  e.currentTarget.reset();
-  await showApp();
+  const form = e.currentTarget, fd = new FormData(form);
+  const email = String(fd.get('email') ?? '').trim(), password = String(fd.get('password') ?? '');
+  if (authMode === 'signup') {
+    const { data, error } = await supabase.auth.signUp({ email, password });
+    if (error) { loginStatus.textContent = '登録できませんでした：' + error.message; return; }
+    form.reset();
+    if (data.session) { clearGuestFlag(); await enter(false); return; }
+    setAuthMode('login');
+    loginStatus.textContent = '確認メールを送りました。メール内のリンクを開いてから、ログインしてください。';
+    return;
+  }
+  const { error } = await supabase.auth.signInWithPassword({ email, password });
+  if (error) {
+    loginStatus.textContent = /not confirmed/i.test(error.message)
+      ? 'メールの確認がまだです。届いたメールのリンクを開いてください。'
+      : 'ログインできませんでした。メールアドレスとパスワードを確認してください。';
+    return;
+  }
+  form.reset();
+  clearGuestFlag();
+  await enter(false);
+});
+
+$('guest-btn').addEventListener('click', async () => {
+  try { localStorage.setItem(GUEST_FLAG, '1'); } catch {}
+  await enter(true);
 });
 
 $('logout').addEventListener('click', async () => {
-  await supabase.auth.signOut();
+  if (!guest) await supabase.auth.signOut();
   showLogin();
 });
 
 const { data: { session } } = await supabase.auth.getSession();
-if (session) await showApp(); else showLogin();
+let wasGuest = false;
+try { wasGuest = localStorage.getItem(GUEST_FLAG) === '1'; } catch {}
+if (session) await enter(false);
+else if (wasGuest) await enter(true);
+else showLogin();
 </script>
 </body>
 </html>
