@@ -8,8 +8,10 @@
 :root{--bg:#f4f1fa;--ink:#1d1530;--sub:#6a5f82;--line:#d9d0ea;--card:#fff;--pink:#e0307a;--teal:#12a193}
 @media (prefers-color-scheme:dark){:root{--bg:#17111f;--ink:#f1ecfa;--sub:#a99fc2;--line:#3a2f52;--card:#211830;--pink:#ff5a9c;--teal:#3fd2c2}}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font-family:"Hiragino Sans","Yu Gothic UI","Noto Sans JP",sans-serif;line-height:1.7}
 main{max-width:40rem;margin:0 auto;padding:1.5rem 1rem 4rem}
+header{display:flex;justify-content:space-between;align-items:flex-start;gap:1rem}
 h1{font-size:1.5rem;margin:0}
 h2{font-size:1.05rem;margin:2.25rem 0 .75rem}
 .lead{margin:.25rem 0 1.5rem;color:var(--sub)}
@@ -28,6 +30,7 @@ form{display:grid;gap:.75rem}
 label{display:grid;gap:.25rem;font-size:.875rem}
 input{padding:.625rem;border:1px solid var(--line);border-radius:.25rem;background:var(--card);color:inherit;font:inherit}
 .add{padding:.75rem;border:2px solid var(--teal);border-radius:.25rem;background:transparent;color:var(--teal);font-weight:700}
+.out{flex:none;padding:.375rem .75rem;border:1px solid var(--line);border-radius:.25rem;background:transparent;color:var(--sub);font-size:.8125rem}
 .status{min-height:1.5rem;margin:.5rem 0 0;color:var(--pink);font-size:.875rem}
 ul.songs{list-style:none;margin:0;padding:0}
 .songs>li{display:flex;gap:.75rem;align-items:center;justify-content:space-between;padding:.75rem 0;border-bottom:1px solid var(--line)}
@@ -40,57 +43,70 @@ ul.songs{list-style:none;margin:0;padding:0}
 <body>
 <main>
   <header>
-    <h1>ウタガチャ</h1>
-    <p class="lead">持ち歌から、次に歌う1曲を決めよう。</p>
+    <div>
+      <h1>ウタガチャ</h1>
+      <p class="lead">持ち歌から、次に歌う1曲を決めよう。</p>
+    </div>
+    <button class="out" id="logout" type="button" hidden>ログアウト</button>
   </header>
 
-  <section aria-labelledby="gacha-h">
-    <h2 id="gacha-h" class="sr">ガチャ</h2>
-    <div class="result" id="result" aria-live="polite"></div>
-    <button class="spin" id="spin" type="button">ガチャを回す</button>
-  </section>
-
-  <section aria-labelledby="add-h">
-    <h2 id="add-h">曲を登録する</h2>
-    <form id="song-form">
-      <label>曲名<input name="title" required maxlength="100" autocomplete="off"></label>
-      <label>アーティスト（任意）<input name="artist" maxlength="100" autocomplete="off"></label>
-      <label>タグ（任意・読点かスペースで区切る）<input name="tags" maxlength="100" placeholder="盛り上がる ボカロ" autocomplete="off"></label>
-      <button class="add" type="submit">曲を登録</button>
+  <section id="login" aria-labelledby="login-h" hidden>
+    <h2 id="login-h">ログイン</h2>
+    <form id="login-form">
+      <label>メールアドレス<input name="email" type="email" required autocomplete="email"></label>
+      <label>パスワード<input name="password" type="password" required autocomplete="current-password"></label>
+      <button class="add" type="submit">ログイン</button>
     </form>
-    <p class="status" id="status" role="status"></p>
+    <p class="status" id="login-status" role="status"></p>
   </section>
 
-  <section aria-labelledby="list-h">
-    <h2 id="list-h">持ち歌一覧（<span id="count">0</span>曲）</h2>
-    <ul class="songs" id="songs"></ul>
-  </section>
+  <div id="app" hidden>
+    <section aria-labelledby="gacha-h">
+      <h2 id="gacha-h" class="sr">ガチャ</h2>
+      <div class="result" id="result" aria-live="polite"></div>
+      <button class="spin" id="spin" type="button">ガチャを回す</button>
+    </section>
+
+    <section aria-labelledby="add-h">
+      <h2 id="add-h">曲を登録する</h2>
+      <form id="song-form">
+        <label>曲名<input name="title" required maxlength="100" autocomplete="off"></label>
+        <label>アーティスト（任意）<input name="artist" maxlength="100" autocomplete="off"></label>
+        <label>タグ（任意・読点かスペースで区切る）<input name="tags" maxlength="100" placeholder="盛り上がる ボカロ" autocomplete="off"></label>
+        <button class="add" type="submit">曲を登録</button>
+      </form>
+      <p class="status" id="status" role="status"></p>
+    </section>
+
+    <section aria-labelledby="list-h">
+      <h2 id="list-h">持ち歌一覧（<span id="count">0</span>曲）</h2>
+      <ul class="songs" id="songs"></ul>
+    </section>
+  </div>
 </main>
 
-<script>
-'use strict';
-const DB_NAME = 'uta-gacha', STORE = 'songs';
+<script type="module">
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.110.1/+esm';
 
-function openDb() {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: 'id' });
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
+// 公開用のキー（Publishable key）。secret / service_role のキーは絶対にここへ書かない
+const supabase = createClient(
+  'https://mfyekzddqrzxrtkolbpu.supabase.co',
+  'sb_publishable_Bh9cn2hxdL2KSdQk_TMLlA_kSpJm3Vh'
+);
+
+async function fetchSongs() {
+  const { data, error } = await supabase.from('songs').select('*').order('created_at', { ascending: false });
+  if (error) throw error;
+  return data;
 }
-async function run(mode, fn) {
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, mode);
-    const req = fn(tx.objectStore(STORE));
-    tx.oncomplete = () => { db.close(); resolve(req.result); };
-    tx.onerror = () => reject(tx.error);
-  });
+async function addSong(song) {
+  const { error } = await supabase.from('songs').insert(song);
+  if (error) throw error;
 }
-const getAll = () => run('readonly', (s) => s.getAll());
-const addSong = (song) => run('readwrite', (s) => s.add(song));
-const delSong = (id) => run('readwrite', (s) => s.delete(id));
+async function delSong(id) {
+  const { error } = await supabase.from('songs').delete().eq('id', id);
+  if (error) throw error;
+}
 
 const $ = (id) => document.getElementById(id);
 const result = $('result'), spinBtn = $('spin'), status = $('status');
@@ -107,7 +123,6 @@ function tagList(tags) {
   for (const t of tags) ul.append(el('li', '', t));
   return ul;
 }
-
 function showResult(song) {
   result.replaceChildren(el('p', 'title', song.title));
   if (song.artist) result.append(el('p', 'artist', song.artist));
@@ -120,9 +135,8 @@ function showEmpty() {
 }
 
 function render() {
-  const sorted = [...songs].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   $('count').textContent = String(songs.length);
-  $('songs').replaceChildren(...sorted.map((s) => {
+  $('songs').replaceChildren(...songs.map((s) => {
     const li = el('li');
     const box = el('div');
     box.append(el('p', 'name', s.title));
@@ -132,8 +146,8 @@ function render() {
     del.type = 'button';
     del.addEventListener('click', async () => {
       if (!confirm('「' + s.title + '」を削除しますか？')) return;
-      await delSong(s.id);
-      await load();
+      try { await delSong(s.id); await load(); }
+      catch (e) { status.textContent = '削除できませんでした：' + e.message; }
     });
     li.append(box, del);
     return li;
@@ -143,10 +157,10 @@ function render() {
 
 async function load() {
   try {
-    songs = await getAll();
+    songs = await fetchSongs();
     status.textContent = '';
   } catch (e) {
-    status.textContent = 'データを読み込めませんでした。プライベートモードでは保存できないことがあります。';
+    status.textContent = '読み込めませんでした。ログインし直してください：' + e.message;
   }
   render();
   if (!songs.some((s) => s.id === lastId)) { lastId = null; showEmpty(); }
@@ -181,19 +195,49 @@ $('song-form').addEventListener('submit', async (e) => {
   if (!title) return;
   const tags = [...new Set(String(fd.get('tags') ?? '').split(/[\s,、，]+/).filter(Boolean))].slice(0, 8);
   try {
-    await addSong({
-      id: crypto.randomUUID(), createdAt: new Date().toISOString(),
-      title, artist: String(fd.get('artist') ?? '').trim(), tags,
-    });
+    await addSong({ title, artist: String(fd.get('artist') ?? '').trim(), tags });
     form.reset();
     status.textContent = '';
     await load();
   } catch (err) {
-    status.textContent = '保存できませんでした。もう一度試してください。';
+    status.textContent = '保存できませんでした：' + err.message;
   }
 });
 
-load();
+// ---- ログイン / ログアウト ----
+function showApp() {
+  $('login').hidden = true;
+  $('app').hidden = false;
+  $('logout').hidden = false;
+  return load();
+}
+function showLogin() {
+  $('app').hidden = true;
+  $('logout').hidden = true;
+  $('login').hidden = false;
+  songs = []; lastId = null;
+}
+
+$('login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.currentTarget);
+  const { error } = await supabase.auth.signInWithPassword({
+    email: String(fd.get('email') ?? '').trim(),
+    password: String(fd.get('password') ?? ''),
+  });
+  if (error) { $('login-status').textContent = 'ログインできませんでした。メールアドレスとパスワードを確認してください。'; return; }
+  $('login-status').textContent = '';
+  e.currentTarget.reset();
+  await showApp();
+});
+
+$('logout').addEventListener('click', async () => {
+  await supabase.auth.signOut();
+  showLogin();
+});
+
+const { data: { session } } = await supabase.auth.getSession();
+if (session) await showApp(); else showLogin();
 </script>
 </body>
 </html>
