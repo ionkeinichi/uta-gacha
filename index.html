@@ -297,7 +297,8 @@ $('login-form').addEventListener('submit', async (e) => {
   if (error) {
     loginStatus.textContent = /not confirmed/i.test(error.message)
       ? 'メールの確認がまだです。届いたメールのリンクを開いてください。'
-      : 'ログインできませんでした。メールアドレスとパスワードを確認してください。';
+      : 'ログインできませんでした：' + error.message;
+    console.error(error);
     return;
   }
   form.reset();
