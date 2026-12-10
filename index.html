@@ -51,6 +51,7 @@ ul.songs{list-style:none;margin:0;padding:0}
 .songs .sung{margin-top:0}
 .actions{display:flex;gap:.5rem;flex:none}
 textarea{padding:.625rem;border:1px solid var(--line);border-radius:.25rem;background:var(--card);color:inherit;font:inherit;resize:vertical}
+select{padding:.625rem;border:1px solid var(--line);border-radius:.25rem;background:var(--card);color:inherit;font:inherit}
 .hint{margin:0 0 .75rem;color:var(--sub);font-size:.8125rem}
 .score{flex:none;font-weight:800;color:var(--pink)}
 :focus-visible{outline:3px solid var(--teal);outline-offset:2px}
@@ -105,14 +106,16 @@ textarea{padding:.625rem;border:1px solid var(--line);border-radius:.25rem;backg
       <p class="status" id="status" role="status"></p>
     </section>
 
-    <section id="dam" aria-labelledby="dam-h">
-      <h2 id="dam-h">DAMの採点を取り込む</h2>
-      <p class="hint">DAM★トモの採点履歴のXMLを自分のブラウザで開き、Ctrl＋A→Ctrl＋Cでコピーして、ここに貼ります。新しい採点だけが追加されます。</p>
-      <form id="dam-form">
-        <label>貼り付け<textarea name="xml" rows="4" required></textarea></label>
-        <button class="add" type="submit">取り込む</button>
+    <section id="score-sec" aria-labelledby="score-h">
+      <h2 id="score-h">採点を記録する</h2>
+      <p class="hint">点数を付けて記録すると「歌った」回数にも数えられます（「歌った」ボタンとの両方は不要です）。</p>
+      <form id="score-form">
+        <label>曲<select name="song" id="score-song"></select></label>
+        <label>点数<input name="score" id="score-input" type="number" inputmode="decimal" step="0.001" min="0" max="100" placeholder="90.066" required></label>
+        <label>日時<input name="when" id="score-when" type="datetime-local" required></label>
+        <button class="add" type="submit">採点を記録</button>
       </form>
-      <p class="status" id="dam-status" role="status"></p>
+      <p class="status" id="score-status" role="status"></p>
       <ul class="songs" id="scores"></ul>
     </section>
 
@@ -204,7 +207,11 @@ function showResult(song, withAction = false) {
       try { await recordSung(song.id); b.textContent = '記録しました'; await load(); }
       catch (e) { b.disabled = false; status.textContent = '記録できませんでした：' + e.message; }
     });
-    result.append(b);
+    const sc = el('button', 'sung', '点数を記録する');
+    sc.type = 'button';
+    sc.style.marginLeft = '.5rem';
+    sc.addEventListener('click', () => focusScore(song.id));
+    result.append(b, sc);
   }
 }
 function showEmpty() {
@@ -271,7 +278,7 @@ function render() {
 async function load() {
   try {
     songs = await fetchSongs();
-    scores = guest ? [] : await fetchScores().catch(() => []);
+    scores = await fetchScores().catch(() => []);
     status.textContent = '';
   } catch (e) {
     status.textContent = '読み込めませんでした。ログインし直してください：' + e.message;
@@ -315,94 +322,110 @@ spinBtn.addEventListener('click', () => {
   setTimeout(() => { clearInterval(timer); finish(); }, 800);
 });
 
-// ---- DAMの採点を貼り付けて取り込む ----
+// ---- 採点（点数・日時）の記録 ----
+const GUEST_SCORES = 'uta-gacha-guest-scores';
 let scores = [];
-const norm = (t) => String(t ?? '').trim().toLowerCase();
-const bestScore = (song) => scores.filter((x) => norm(x.title) === norm(song.title)).reduce((m, x) => Math.max(m ?? 0, x.score), null);
+const scoreStatus = $('score-status');
+
+function readGuestScores() {
+  try { return JSON.parse(localStorage.getItem(GUEST_SCORES) ?? '[]'); } catch { return []; }
+}
+function writeGuestScores(list) { localStorage.setItem(GUEST_SCORES, JSON.stringify(list)); }
 
 async function fetchScores() {
-  const { data, error } = await supabase.from('dam_scores').select('*').order('sung_at', { ascending: false });
+  if (guest) return readGuestScores();
+  const { data, error } = await supabase.from('song_scores').select('*').order('sung_at', { ascending: false });
   if (error) throw error;
   return data;
 }
-const decodeXml = (t) => t.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-
-function parseDam(text) {
-  const out = [];
-  for (const m of text.matchAll(/<scoring\s+([^>]*)>\s*(\d+)\s*<\/scoring>/g)) {
-    const a = {};
-    for (const kv of m[1].matchAll(/([A-Za-z0-9]+)="([^"]*)"/g)) a[kv[1]] = decodeXml(kv[2]);
-    const t = a.scoringDateTime ?? '';
-    if (!a.scoringAiId || !a.contentsName || t.length < 14) continue;
-    out.push({
-      scoring_ai_id: a.scoringAiId, title: a.contentsName, artist: a.artistName ?? '',
-      score: Number(m[2]), key_shift: Number(a.lastPerformKey ?? 0) || 0,
-      sung_at: t.slice(0, 4) + '-' + t.slice(4, 6) + '-' + t.slice(6, 8) + 'T' + t.slice(8, 10) + ':' + t.slice(10, 12) + ':' + t.slice(12, 14) + '+09:00',
-    });
-  }
-  return out;
+async function addScore(row) {
+  if (guest) { writeGuestScores([{ id: crypto.randomUUID(), ...row }, ...readGuestScores()]); return; }
+  const { error } = await supabase.from('song_scores').insert(row);
+  if (error) throw error;
+}
+async function delScore(id) {
+  if (guest) { writeGuestScores(readGuestScores().filter((x) => x.id !== id)); return; }
+  const { error } = await supabase.from('song_scores').delete().eq('id', id);
+  if (error) throw error;
+}
+async function applySongPatch(id, patch) {
+  if (guest) { writeGuest(readGuest().map((g) => g.id === id ? { ...g, ...patch } : g)); return; }
+  const { error } = await supabase.from('songs').update(patch).eq('id', id);
+  if (error) throw error;
 }
 
-async function importDam(text) {
-  const parsed = parseDam(text);
-  if (!parsed.length) return { found: 0, added: 0 };
-  const { data: have, error: e1 } = await supabase.from('dam_scores').select('scoring_ai_id').in('scoring_ai_id', parsed.map((p) => p.scoring_ai_id));
-  if (e1) throw e1;
-  const known = new Set(have.map((h) => h.scoring_ai_id));
-  const fresh = parsed.filter((p) => !known.has(p.scoring_ai_id));
-  if (fresh.length) {
-    const { error: e2 } = await supabase.from('dam_scores').insert(fresh);
-    if (e2) throw e2;
-    // 曲ごとに「歌った回数」「最後に歌った日」へ反映する。持ち歌に無い曲は追加する
-    const byTitle = new Map();
-    for (const f of fresh) {
-      const k = norm(f.title);
-      if (!byTitle.has(k)) byTitle.set(k, []);
-      byTitle.get(k).push(f);
-    }
-    for (const list of byTitle.values()) {
-      const latest = list.reduce((a, b) => (a.sung_at > b.sung_at ? a : b));
-      const song = songs.find((x) => norm(x.title) === norm(latest.title));
-      if (song) {
-        const newer = !song.last_sung_at || Date.parse(latest.sung_at) > Date.parse(song.last_sung_at);
-        const { error } = await supabase.from('songs').update({
-          sing_count: (song.sing_count ?? 0) + list.length,
-          last_sung_at: newer ? latest.sung_at : song.last_sung_at,
-        }).eq('id', song.id);
-        if (error) throw error;
-      } else {
-        const { error } = await supabase.from('songs').insert({
-          title: latest.title, artist: latest.artist, tags: [], sing_count: list.length, last_sung_at: latest.sung_at,
-        });
-        if (error) throw error;
-      }
-    }
-  }
-  return { found: parsed.length, added: fresh.length };
+const bestScore = (song) => scores.filter((x) => x.song_id === song.id).reduce((m, x) => Math.max(m ?? 0, x.score), null);
+
+async function recordScore(songId, scoreInt, sungAtIso) {
+  await addScore({ song_id: songId, score: scoreInt, sung_at: sungAtIso });
+  const song = songs.find((s) => s.id === songId);
+  const newer = !song?.last_sung_at || Date.parse(sungAtIso) > Date.parse(song.last_sung_at);
+  await applySongPatch(songId, {
+    sing_count: (song?.sing_count ?? 0) + 1,
+    last_sung_at: newer ? sungAtIso : song.last_sung_at,
+  });
+}
+async function removeScore(x) {
+  await delScore(x.id);
+  const song = songs.find((s) => s.id === x.song_id);
+  if (song) await applySongPatch(song.id, { sing_count: Math.max(0, (song.sing_count ?? 0) - 1) });
+}
+
+function nowLocal() {
+  const d = new Date();
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 16);
+}
+function focusScore(id) {
+  $('score-song').value = id;
+  $('score-sec').scrollIntoView();
+  $('score-input').focus();
 }
 
 function renderScores() {
+  const sel = $('score-song'), keep = sel.value;
+  sel.replaceChildren(...songs.map((s) => new Option(s.title + (s.artist ? '／' + s.artist : ''), s.id)));
+  if (songs.some((s) => s.id === keep)) sel.value = keep;
+  $('score-form').querySelector('button[type=submit]').disabled = songs.length === 0;
+  if (!$('score-when').value) $('score-when').value = nowLocal();
   $('scores').replaceChildren(...scores.slice(0, 10).map((x) => {
-    const li = el('li'), box = el('div');
-    box.append(el('p', 'name', x.title));
-    box.append(el('p', 'meta', [x.artist, fmt(x.sung_at)].filter(Boolean).join('  ')));
-    li.append(box, el('span', 'score', (x.score / 1000).toFixed(3) + '点'));
+    const song = songs.find((s) => s.id === x.song_id);
+    const li = el('li'), box = el('div'), right = el('div', 'actions');
+    box.append(el('p', 'name', song ? song.title : '（削除された曲）'));
+    box.append(el('p', 'meta', fmt(x.sung_at)));
+    const del = el('button', 'del', '削除');
+    del.type = 'button';
+    del.addEventListener('click', async () => {
+      if (!confirm('この採点を削除しますか？')) return;
+      try { await removeScore(x); await load(); }
+      catch (e) { scoreStatus.textContent = '削除できませんでした：' + e.message; }
+    });
+    right.append(el('span', 'score', (x.score / 1000).toFixed(3) + '点'), del);
+    li.append(box, right);
     return li;
   }));
 }
 
-$('dam-form').addEventListener('submit', async (e) => {
+$('score-form').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const form = e.currentTarget, st = $('dam-status');
-  st.textContent = '取り込み中…';
+  const fd = new FormData(e.currentTarget);
+  const songId = String(fd.get('song') ?? '');
+  const raw = String(fd.get('score') ?? '').trim();
+  const val = Number(raw);
+  if (!songId || raw === '' || !Number.isFinite(val) || val < 0 || val > 100) {
+    scoreStatus.textContent = '点数は0〜100の数字で入れてください（例：90.066）';
+    return;
+  }
+  const when = new Date(String(fd.get('when') ?? ''));
+  const sungAt = Number.isNaN(when.getTime()) ? new Date() : when;
   try {
-    const r = await importDam(String(new FormData(form).get('xml') ?? ''));
-    if (!r.found) { st.textContent = '採点データを読み取れませんでした。ページ上で Ctrl＋U（ソースを表示）を開いて全部コピーし、貼り直してみてください。'; return; }
-    st.textContent = r.found + '件のうち、新しい' + r.added + '件を取り込みました。';
-    form.reset();
+    await recordScore(songId, Math.round(val * 1000), sungAt.toISOString());
+    scoreStatus.textContent = '記録しました。';
+    $('score-input').value = '';
+    $('score-when').value = nowLocal();
     await load();
   } catch (err) {
-    st.textContent = '取り込めませんでした：' + err.message;
+    scoreStatus.textContent = '記録できませんでした：' + err.message;
   }
 });
 
@@ -456,7 +479,6 @@ function enter(isGuest) {
   $('logout').hidden = false;
   $('logout').textContent = isGuest ? 'ログイン画面へ' : 'ログアウト';
   $('guest-note').hidden = !isGuest;
-  $('dam').hidden = isGuest;
   return load();
 }
 function showLogin() {
