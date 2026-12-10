@@ -50,6 +50,9 @@ ul.songs{list-style:none;margin:0;padding:0}
 .sung{margin-top:.75rem;padding:.375rem .75rem;border:1px solid var(--teal);border-radius:.25rem;background:transparent;color:var(--teal)}
 .songs .sung{margin-top:0}
 .actions{display:flex;gap:.5rem;flex:none}
+textarea{padding:.625rem;border:1px solid var(--line);border-radius:.25rem;background:var(--card);color:inherit;font:inherit;resize:vertical}
+.hint{margin:0 0 .75rem;color:var(--sub);font-size:.8125rem}
+.score{flex:none;font-weight:800;color:var(--pink)}
 :focus-visible{outline:3px solid var(--teal);outline-offset:2px}
 </style>
 </head>
@@ -100,6 +103,17 @@ ul.songs{list-style:none;margin:0;padding:0}
         <button class="add" type="submit">曲を登録</button>
       </form>
       <p class="status" id="status" role="status"></p>
+    </section>
+
+    <section id="dam" aria-labelledby="dam-h">
+      <h2 id="dam-h">DAMの採点を取り込む</h2>
+      <p class="hint">DAM★トモの採点履歴のXMLを自分のブラウザで開き、Ctrl＋A→Ctrl＋Cでコピーして、ここに貼ります。新しい採点だけが追加されます。</p>
+      <form id="dam-form">
+        <label>貼り付け<textarea name="xml" rows="4" required></textarea></label>
+        <button class="add" type="submit">取り込む</button>
+      </form>
+      <p class="status" id="dam-status" role="status"></p>
+      <ul class="songs" id="scores"></ul>
     </section>
 
     <section aria-labelledby="list-h">
@@ -229,6 +243,8 @@ function render() {
     if (meta) box.append(el('p', 'meta', meta));
     const n = s.sing_count ?? 0;
     box.append(el('p', 'meta', n ? '歌った ' + n + '回' + (s.last_sung_at ? '・最後 ' + fmt(s.last_sung_at) : '') : 'まだ歌っていません'));
+    const best = bestScore(s);
+    if (best !== null) box.append(el('p', 'meta', '最高 ' + (best / 1000).toFixed(3) + '点'));
     const act = el('div', 'actions');
     const sung = el('button', 'sung', '歌った');
     sung.type = 'button';
@@ -249,11 +265,13 @@ function render() {
   }));
   renderFilter();
   updatePool();
+  renderScores();
 }
 
 async function load() {
   try {
     songs = await fetchSongs();
+    scores = guest ? [] : await fetchScores().catch(() => []);
     status.textContent = '';
   } catch (e) {
     status.textContent = '読み込めませんでした。ログインし直してください：' + e.message;
@@ -295,6 +313,97 @@ spinBtn.addEventListener('click', () => {
   result.classList.add('rolling');
   const timer = setInterval(() => showResult(pool[Math.floor(Math.random() * pool.length)]), 70);
   setTimeout(() => { clearInterval(timer); finish(); }, 800);
+});
+
+// ---- DAMの採点を貼り付けて取り込む ----
+let scores = [];
+const norm = (t) => String(t ?? '').trim().toLowerCase();
+const bestScore = (song) => scores.filter((x) => norm(x.title) === norm(song.title)).reduce((m, x) => Math.max(m ?? 0, x.score), null);
+
+async function fetchScores() {
+  const { data, error } = await supabase.from('dam_scores').select('*').order('sung_at', { ascending: false });
+  if (error) throw error;
+  return data;
+}
+const decodeXml = (t) => t.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+
+function parseDam(text) {
+  const out = [];
+  for (const m of text.matchAll(/<scoring\s+([^>]*)>\s*(\d+)\s*<\/scoring>/g)) {
+    const a = {};
+    for (const kv of m[1].matchAll(/([A-Za-z0-9]+)="([^"]*)"/g)) a[kv[1]] = decodeXml(kv[2]);
+    const t = a.scoringDateTime ?? '';
+    if (!a.scoringAiId || !a.contentsName || t.length < 14) continue;
+    out.push({
+      scoring_ai_id: a.scoringAiId, title: a.contentsName, artist: a.artistName ?? '',
+      score: Number(m[2]), key_shift: Number(a.lastPerformKey ?? 0) || 0,
+      sung_at: t.slice(0, 4) + '-' + t.slice(4, 6) + '-' + t.slice(6, 8) + 'T' + t.slice(8, 10) + ':' + t.slice(10, 12) + ':' + t.slice(12, 14) + '+09:00',
+    });
+  }
+  return out;
+}
+
+async function importDam(text) {
+  const parsed = parseDam(text);
+  if (!parsed.length) return { found: 0, added: 0 };
+  const { data: have, error: e1 } = await supabase.from('dam_scores').select('scoring_ai_id').in('scoring_ai_id', parsed.map((p) => p.scoring_ai_id));
+  if (e1) throw e1;
+  const known = new Set(have.map((h) => h.scoring_ai_id));
+  const fresh = parsed.filter((p) => !known.has(p.scoring_ai_id));
+  if (fresh.length) {
+    const { error: e2 } = await supabase.from('dam_scores').insert(fresh);
+    if (e2) throw e2;
+    // 曲ごとに「歌った回数」「最後に歌った日」へ反映する。持ち歌に無い曲は追加する
+    const byTitle = new Map();
+    for (const f of fresh) {
+      const k = norm(f.title);
+      if (!byTitle.has(k)) byTitle.set(k, []);
+      byTitle.get(k).push(f);
+    }
+    for (const list of byTitle.values()) {
+      const latest = list.reduce((a, b) => (a.sung_at > b.sung_at ? a : b));
+      const song = songs.find((x) => norm(x.title) === norm(latest.title));
+      if (song) {
+        const newer = !song.last_sung_at || Date.parse(latest.sung_at) > Date.parse(song.last_sung_at);
+        const { error } = await supabase.from('songs').update({
+          sing_count: (song.sing_count ?? 0) + list.length,
+          last_sung_at: newer ? latest.sung_at : song.last_sung_at,
+        }).eq('id', song.id);
+        if (error) throw error;
+      } else {
+        const { error } = await supabase.from('songs').insert({
+          title: latest.title, artist: latest.artist, tags: [], sing_count: list.length, last_sung_at: latest.sung_at,
+        });
+        if (error) throw error;
+      }
+    }
+  }
+  return { found: parsed.length, added: fresh.length };
+}
+
+function renderScores() {
+  $('scores').replaceChildren(...scores.slice(0, 10).map((x) => {
+    const li = el('li'), box = el('div');
+    box.append(el('p', 'name', x.title));
+    box.append(el('p', 'meta', [x.artist, fmt(x.sung_at)].filter(Boolean).join('  ')));
+    li.append(box, el('span', 'score', (x.score / 1000).toFixed(3) + '点'));
+    return li;
+  }));
+}
+
+$('dam-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const form = e.currentTarget, st = $('dam-status');
+  st.textContent = '取り込み中…';
+  try {
+    const r = await importDam(String(new FormData(form).get('xml') ?? ''));
+    if (!r.found) { st.textContent = '採点データを読み取れませんでした。ページ上で Ctrl＋U（ソースを表示）を開いて全部コピーし、貼り直してみてください。'; return; }
+    st.textContent = r.found + '件のうち、新しい' + r.added + '件を取り込みました。';
+    form.reset();
+    await load();
+  } catch (err) {
+    st.textContent = '取り込めませんでした：' + err.message;
+  }
 });
 
 $('song-form').addEventListener('submit', async (e) => {
@@ -347,6 +456,7 @@ function enter(isGuest) {
   $('logout').hidden = false;
   $('logout').textContent = isGuest ? 'ログイン画面へ' : 'ログアウト';
   $('guest-note').hidden = !isGuest;
+  $('dam').hidden = isGuest;
   return load();
 }
 function showLogin() {
